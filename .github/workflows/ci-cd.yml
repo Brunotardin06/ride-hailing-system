@@ -1,0 +1,130 @@
+# CI/CD pipeline for the ride-hailing system.
+#
+#   CI (every push and pull request):  backend build + tests  |  frontend lint + build
+#   CD (only on push to master):        build the 4 service images and publish them to GitHub Container Registry
+#
+# Pull requests also build the Docker images (to catch a broken Dockerfile) but never publish them.
+
+name: CI/CD
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:          # "Run workflow" button in the Actions tab
+
+# A newer push on the same branch cancels the older, still-running pipeline.
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # ── CI 1: .NET services ─────────────────────────────────────────────────────
+  backend:
+    name: Backend (build + test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore
+        run: dotnet restore RideHailing.slnx
+
+      - name: Build
+        run: dotnet build RideHailing.slnx -c Release --no-restore
+
+      - name: Test
+        run: dotnet test RideHailing.slnx -c Release --no-build --logger trx --results-directory TestResults
+
+      - name: Upload test results
+        if: always()          # also when tests fail, so you can see which ones
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results
+          path: TestResults/*.trx
+
+  # ── CI 2: React frontend ────────────────────────────────────────────────────
+  frontend:
+    name: Frontend (lint + build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install (exact versions from package-lock.json)
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build (type-check + bundle)
+        run: npm run build
+
+      - name: Upload build
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-dist
+          path: frontend/dist
+
+  # ── CD: Docker images → GitHub Container Registry ──────────────────────────
+  docker:
+    name: Image ${{ matrix.image }}
+    needs: [backend, frontend]       # only runs when both CI jobs are green
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write                # needed to push to ghcr.io
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { service: RideService,     image: ride-service }
+          - { service: DriverService,   image: driver-service }
+          - { service: MatchingService, image: matching-service }
+          - { service: RealtimeService, image: realtime-service }
+    env:
+      # Publish only for a real push to master (not for pull requests).
+      PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/master' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Image name (registry names must be lowercase)
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${{ matrix.image }}" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}   # automatic token, no secret to create
+
+      - name: Build (and push on master)
+        uses: docker/build-push-action@v7
+        with:
+          context: .                                      # repo root: services need src/shared
+          file: src/services/${{ matrix.service }}/Dockerfile
+          push: ${{ env.PUBLISH == 'true' }}
+          tags: |
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:sha-${{ github.sha }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}

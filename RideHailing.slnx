@@ -9,4 +9,7 @@
   <Folder Name="/src/shared/">
     <Project Path="src/shared/RideHailing.Shared/RideHailing.Shared.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/RideHailing.Tests/RideHailing.Tests.csproj" />
+  </Folder>
 </Solution>

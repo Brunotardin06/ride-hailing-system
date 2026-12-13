@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Unit tests for the domain rules (state machines, duplicate detection, distance). No Docker needed. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\shared\RideHailing.Shared\RideHailing.Shared.csproj" />
+    <ProjectReference Include="..\..\src\services\RideService\RideService.csproj" />
+    <ProjectReference Include="..\..\src\services\DriverService\DriverService.csproj" />
+    <ProjectReference Include="..\..\src\services\MatchingService\MatchingService.csproj" />
+  </ItemGroup>
+
+</Project>

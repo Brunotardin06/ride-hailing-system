@@ -1,5 +1,7 @@
 # Distributed Ride-Hailing System
 
+[![CI/CD](https://github.com/Brunotardin06/ride-hailing-system/actions/workflows/ci-cd.yml/badge.svg)](https://github.com/Brunotardin06/ride-hailing-system/actions/workflows/ci-cd.yml)
+
 Fontys · Complex Software Systems · Personal Experiment 1.
 
 A passenger requests a ride, the system offers it to the nearest available driver, the driver accepts, and both
@@ -8,6 +10,7 @@ REST, gRPC, RabbitMQ, Kafka and SignalR; each one is used where it fits the inte
 
 - **About the project:** [docs/README.md](docs/README.md)
 - **Architecture diagram:** [docs/architecture.drawio](docs/architecture.drawio) (open in draw.io / diagrams.net)
+- **CI/CD pipeline:** [docs/cicd-guide.pdf](docs/cicd-guide.pdf)
 
 ## Structure
 
@@ -18,7 +21,9 @@ src/services/RideService       :5001 REST · :5011 gRPC   rides + lifecycle     
 src/services/DriverService     :5002 REST · :5012 gRPC   drivers + offers           (db: drivers)
 src/services/MatchingService   :5003                     picks the nearest driver   (stateless)
 src/services/RealtimeService   :5004 SignalR /hubs/rides  notifications, chat, live location
-docs/                          project overview, architecture diagram, experiment tools
+tests/RideHailing.Tests        xUnit unit tests (ride/driver state machines, duplicate detection, locations)
+.github/workflows/ci-cd.yml    CI/CD pipeline (build, test, lint, publish Docker images)
+docs/                          project overview, architecture diagram, guides
 ```
 
 Inside each service: `Controllers/` (REST in), `Grpc/` (gRPC in), `Messaging/` (RabbitMQ/Kafka in),
@@ -55,6 +60,7 @@ Open a **Driver** tab (go online) and a **Passenger** tab, request a ride, and a
 
 | Useful | |
 | --- | --- |
+| Run the unit tests | `dotnet test RideHailing.slnx` |
 | Rebuild one service after a code change | `docker compose up -d --build ride-service` |
 | Logs of one service | `docker compose logs -f matching-service` |
 | RabbitMQ UI (queues, bindings) | http://localhost:15672 · `ridehailing` / `ridehailing` |
