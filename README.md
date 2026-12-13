@@ -61,6 +61,7 @@ Open a **Driver** tab (go online) and a **Passenger** tab, request a ride, and a
 | Useful | |
 | --- | --- |
 | Run the unit tests | `dotnet test RideHailing.slnx` |
+| Run from the published images (no build) | `docker compose -f docker-compose.yml -f docker-compose.images.yml up -d` |
 | Rebuild one service after a code change | `docker compose up -d --build ride-service` |
 | Logs of one service | `docker compose logs -f matching-service` |
 | RabbitMQ UI (queues, bindings) | http://localhost:15672 · `ridehailing` / `ridehailing` |

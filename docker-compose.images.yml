@@ -1,0 +1,23 @@
+# Run the system from the images the CI/CD pipeline published to GitHub Container Registry,
+# instead of building them locally. No .NET SDK and no source build needed.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.images.yml up -d
+#
+# "latest" = the last green build of master. For an exact version use the tag sha-<commit>.
+
+x-image-defaults: &pull
+  pull_policy: always   # always fetch the newest "latest" from ghcr.io
+
+services:
+  ride-service:
+    image: ghcr.io/brunotardin06/ride-service:latest
+    <<: *pull
+  driver-service:
+    image: ghcr.io/brunotardin06/driver-service:latest
+    <<: *pull
+  matching-service:
+    image: ghcr.io/brunotardin06/matching-service:latest
+    <<: *pull
+  realtime-service:
+    image: ghcr.io/brunotardin06/realtime-service:latest
+    <<: *pull

@@ -10,8 +10,10 @@ name: CI/CD
 on:
   push:
     branches: [master]
+    paths-ignore: ["docs/**", "**.md"]     # a docs-only change does not need a new build
   pull_request:
     branches: [master]
+    paths-ignore: ["docs/**", "**.md"]
   workflow_dispatch:          # "Run workflow" button in the Actions tab
 
 # A newer push on the same branch cancels the older, still-running pipeline.
@@ -100,6 +102,7 @@ jobs:
     env:
       # Publish only for a real push to master (not for pull requests).
       PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/master' }}
+      DOCKER_BUILD_RECORD_UPLOAD: false   # skip the extra .dockerbuild artifact per image
     steps:
       - uses: actions/checkout@v7
 
