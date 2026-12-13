@@ -10,7 +10,6 @@ REST, gRPC, RabbitMQ, Kafka and SignalR; each one is used where it fits the inte
 
 - **About the project:** [docs/README.md](docs/README.md)
 - **Architecture diagram:** [docs/architecture.drawio](docs/architecture.drawio) (open in draw.io / diagrams.net)
-- **CI/CD pipeline:** [docs/cicd-guide.pdf](docs/cicd-guide.pdf)
 
 ## Structure
 

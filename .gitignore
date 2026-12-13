@@ -25,3 +25,6 @@ Thumbs.db
 # Test and experiment output
 tests/e2e/screenshots/
 experiments/results/*.json
+
+# Generated documents (kept locally, not in the repository)
+docs/*.pdf
