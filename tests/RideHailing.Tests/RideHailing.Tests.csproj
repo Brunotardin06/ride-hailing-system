@@ -23,6 +23,8 @@
     <ProjectReference Include="..\..\src\services\RideService\RideService.csproj" />
     <ProjectReference Include="..\..\src\services\DriverService\DriverService.csproj" />
     <ProjectReference Include="..\..\src\services\MatchingService\MatchingService.csproj" />
+    <ProjectReference Include="..\..\src\workers\LocationWorker\LocationWorker.csproj" />
+    <ProjectReference Include="..\..\src\workers\BehaviorWorker\BehaviorWorker.csproj" />
   </ItemGroup>
 
 </Project>

@@ -22,4 +22,7 @@ public static class EventTypes
     public const string RideCompleted = "ride.completed";              // Ride → Driver (free the driver), Realtime
     public const string RideCancelled = "ride.cancelled";              // Ride → Driver (withdraw offer / free driver), Realtime
     public const string RideNoDriverAvailable = "ride.no-driver-available"; // Ride → Realtime
+
+    // Kafka (not RabbitMQ): topic "offer-outcomes", Driver → BehaviorWorker. Accepted / rejected / expired offers.
+    public const string DriverOfferOutcome = "driver.offer-outcome";
 }

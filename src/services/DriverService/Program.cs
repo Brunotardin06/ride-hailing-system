@@ -10,6 +10,7 @@ using DriverService.Services;
 using Microsoft.EntityFrameworkCore;
 using RideHailing.Grpc.Rides;
 using RideHailing.Shared.Hosting;
+using RideHailing.Shared.Kafka;
 using RideHailing.Shared.Messaging;
 using RideHailing.Shared.Outbox;
 
@@ -37,6 +38,8 @@ builder.Services.AddHostedService<OfferExpiryService>();
 // RabbitMQ: publish via the outbox, consume queue "driver-service".
 builder.Services.AddRabbitMq(builder.Configuration, OfferService.Source);
 builder.Services.AddOutbox<DriverDbContext>();
+// Second outbox destination: Kafka "offer-outcomes" (driver behaviour profiles). Same table, same transaction.
+builder.Services.AddKafkaOutbox(builder.Configuration, (KafkaTopics.OfferOutcomes, KafkaTopics.OfferOutcomePartitions));
 builder.Services.AddRabbitMqConsumer<DriverMessageHandler>(RabbitMqTopology.Queues.DriverService);
 
 // gRPC server (port 5012): driver lookup + create offer, called by MatchingService.

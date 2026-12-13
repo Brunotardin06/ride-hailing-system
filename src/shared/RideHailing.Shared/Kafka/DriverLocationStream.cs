@@ -13,7 +13,8 @@ namespace RideHailing.Shared.Kafka;
 // Kafka stream of driver GPS positions: topic "driver-locations", message key = driverId.
 //
 //   RealtimeService (producer) ──► topic "driver-locations" (3 partitions) ──► consumer group "realtime-service"
-//                                                                         └──► consumer group "matching-service"
+//                                                                         └──► consumer group "location-worker" → Redis
+//                                                                              (MatchingService reads Redis)
 //
 // Kafka vs RabbitMQ in one sentence: RabbitMQ DELIVERS a message to a queue and deletes it after the ack;
 // Kafka APPENDS it to a log that is kept (retention). Every consumer GROUP reads the whole log independently
@@ -32,6 +33,10 @@ public static class KafkaTopics
 {
     public const string DriverLocations = "driver-locations";
     public const int DriverLocationPartitions = 3;
+
+    /// <summary>Accepted / rejected / expired offers (key = driverId), written by DriverService via its outbox.</summary>
+    public const string OfferOutcomes = "offer-outcomes";
+    public const int OfferOutcomePartitions = 3;
 }
 
 /// <summary>One GPS position of a driver (the Kafka message value, as JSON).</summary>
@@ -95,7 +100,7 @@ public sealed class DriverLocationConsumer<THandler>(
 
     private async Task RunAsync(CancellationToken ct)
     {
-        await EnsureTopicAsync(options.Value.BootstrapServers, logger, ct);
+        await KafkaTopicSetup.EnsureDriverLocationsTopicAsync(options.Value.BootstrapServers, logger, ct);
 
         using var consumer = new ConsumerBuilder<string, string>(new ConsumerConfig
         {
@@ -128,21 +133,23 @@ public sealed class DriverLocationConsumer<THandler>(
         }
         consumer.Close(); // leave the group cleanly → partitions are reassigned immediately
     }
+}
 
-    /// <summary>Create the topic with 3 partitions if it does not exist yet (idempotent, like declaring a queue).</summary>
-    private static async Task EnsureTopicAsync(string servers, ILogger logger, CancellationToken ct)
+public static class KafkaTopicSetup
+{
+    /// <summary>Create "driver-locations" with 3 partitions if it does not exist yet.</summary>
+    public static Task EnsureDriverLocationsTopicAsync(string servers, ILogger logger, CancellationToken ct) =>
+        EnsureTopicAsync(servers, KafkaTopics.DriverLocations, KafkaTopics.DriverLocationPartitions, logger, ct);
+
+    /// <summary>Create a topic if it does not exist yet (idempotent, like declaring a queue). Retries while Kafka is starting.</summary>
+    public static async Task EnsureTopicAsync(string servers, string topic, int partitions, ILogger logger, CancellationToken ct)
     {
         using var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = servers }).Build();
         for (var attempt = 1; !ct.IsCancellationRequested; attempt++)
         {
             try
             {
-                await admin.CreateTopicsAsync([new TopicSpecification
-                {
-                    Name = KafkaTopics.DriverLocations,
-                    NumPartitions = KafkaTopics.DriverLocationPartitions,
-                    ReplicationFactor = 1,
-                }]);
+                await admin.CreateTopicsAsync([new TopicSpecification { Name = topic, NumPartitions = partitions, ReplicationFactor = 1 }]);
                 return;
             }
             catch (CreateTopicsException ex) when (ex.Results.All(r => r.Error.Code == ErrorCode.TopicAlreadyExists))

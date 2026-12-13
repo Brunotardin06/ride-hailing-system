@@ -7,9 +7,15 @@
     <Project Path="src/services/RideService/RideService.csproj" />
   </Folder>
   <Folder Name="/src/shared/">
+    <Project Path="src/shared/RideHailing.Shared.Aws/RideHailing.Shared.Aws.csproj" />
     <Project Path="src/shared/RideHailing.Shared/RideHailing.Shared.csproj" />
   </Folder>
+  <Folder Name="/src/workers/">
+    <Project Path="src/workers/BehaviorWorker/BehaviorWorker.csproj" />
+    <Project Path="src/workers/LocationWorker/LocationWorker.csproj" />
+  </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/RideHailing.IntegrationTests/RideHailing.IntegrationTests.csproj" />
     <Project Path="tests/RideHailing.Tests/RideHailing.Tests.csproj" />
   </Folder>
 </Solution>

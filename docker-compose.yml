@@ -1,4 +1,4 @@
-# Ride-Hailing System: infrastructure + the 4 backend services.
+# Ride-Hailing System: infrastructure + the 4 backend services + the location and behavior workers.
 #   Start everything:        docker compose up -d --build
 #   After a code change:     docker compose up -d --build <service>   (e.g. ride-service)
 #   Logs of one service:     docker compose logs -f ride-service
@@ -15,6 +15,7 @@ x-service-env: &service-env
   ASPNETCORE_ENVIRONMENT: Development       # enables /api/dev/reset and OpenAPI
   RabbitMQ__Host: rabbitmq
   Kafka__BootstrapServers: kafka:19092      # internal listener (see the kafka service)
+  Cors__AllowedOrigins__1: http://localhost:5174   # fallback when 5173 is taken by another app
 
 # Start a service only when the infrastructure is healthy (not just "started").
 x-infra: &infra
@@ -56,6 +57,38 @@ services:
       interval: 10s
       timeout: 10s
       retries: 10
+
+  redis-geo:
+    # Shared index of driver positions (GEO set "drivers:geo" + timestamps). Written by location-worker, read by
+    # matching-service. No persistence on purpose: positions are refreshed every ~2 s, so after a restart the
+    # index fills up again within seconds.
+    image: redis:8-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "6379:6379"   # for redis-cli / debugging from the host
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  dynamodb-local:
+    # Local DynamoDB for the driver behaviour profiles (table "DriverBehavior", created by behavior-worker).
+    # -sharedDb: one database for all access keys / regions, so the dummy keys don't matter.
+    # -dbPath: keep the data in the volume, so profiles survive "docker compose down" (without -v).
+    image: amazon/dynamodb-local:latest
+    user: root   # the image user "dynamodblocal" can't write to a fresh named volume (owned by root)
+    working_dir: /home/dynamodblocal
+    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-dbPath", "/home/dynamodblocal/data"]
+    ports:
+      - "8000:8000"   # for the AWS CLI / NoSQL Workbench from the host
+    volumes:
+      - dynamodb-data:/home/dynamodblocal/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null http://localhost:8000 || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
 
   kafka:
     # Single Kafka broker in KRaft mode (no ZooKeeper): it is its own controller.
@@ -121,9 +154,57 @@ services:
       <<: *service-env
       Kestrel__Endpoints__Http__Url: http://+:8080
       ServiceUrls__DriverServiceGrpc: http://driver-service:8081
-    ports:
-      - "5003:8080"
-    depends_on: *infra
+      Redis__ConnectionString: redis-geo:6379
+      Matching__SearchRadiusMeters: 10000      # GEOSEARCH radius around the pickup
+      Matching__NearbyCandidateLimit: 5        # nearest drivers passed on to DriverService
+      Matching__LocationMaxAgeSeconds: 120     # older positions are ignored
+      # Strategy: Nearest (baseline) or Weighted (distance + acceptance profiles). MATCHING_STRATEGY=Weighted docker compose up -d
+      Matching__Strategy: ${MATCHING_STRATEGY:-Nearest}
+      Matching__Weights__Distance: ${MATCHING_W_DISTANCE:-0.5}
+      Matching__Weights__Acceptance: ${MATCHING_W_ACCEPTANCE:-0.25}
+      Matching__Weights__BandAcceptance: ${MATCHING_W_BAND:-0.25}
+      # Driver profiles (read only). No depends_on: if DynamoDB is down, Matching scores on distance only.
+      AWS__ServiceURL: http://dynamodb-local:8000
+      AWS__Region: eu-west-1
+      AWS__AccessKey: local
+      AWS__SecretKey: local
+      AWS__MaxErrorRetry: 1
+      AWS__TimeoutMs: 400
+    # No host port: Matching has no public API (it reads RabbitMQ and Redis and calls DriverService over gRPC),
+    # so any number of replicas can run without port collisions. They are competing consumers on the
+    # "matching-service" queue and all read the same Redis GEO index (every replica sees every driver).
+    #   MATCHING_REPLICAS=2 docker compose up -d     or     docker compose up -d --scale matching-service=2
+    deploy:
+      replicas: ${MATCHING_REPLICAS:-1}
+    depends_on:
+      <<: *infra
+      redis-geo: { condition: service_healthy }
+
+  # Kafka "driver-locations" (consumer group "location-worker") → Redis GEO index. No HTTP API, no port.
+  location-worker:
+    build: { context: ., dockerfile: src/workers/LocationWorker/Dockerfile }
+    environment:
+      DOTNET_ENVIRONMENT: Development
+      Kafka__BootstrapServers: kafka:19092
+      Redis__ConnectionString: redis-geo:6379
+    depends_on:
+      kafka: { condition: service_healthy }
+      redis-geo: { condition: service_healthy }
+
+  # Kafka "offer-outcomes" (consumer group "behavior-worker") → DynamoDB "DriverBehavior". No HTTP API, no port.
+  behavior-worker:
+    build: { context: ., dockerfile: src/workers/BehaviorWorker/Dockerfile }
+    environment:
+      DOTNET_ENVIRONMENT: Development
+      Kafka__BootstrapServers: kafka:19092
+      AWS__ServiceURL: http://dynamodb-local:8000   # local endpoint; leave it out for real AWS
+      AWS__Region: eu-west-1
+      AWS__AccessKey: local                         # dummy keys: the SDK must sign, DynamoDB Local doesn't check
+      AWS__SecretKey: local
+      Behavior__TimeZone: Europe/Amsterdam
+    depends_on:
+      kafka: { condition: service_healthy }
+      dynamodb-local: { condition: service_healthy }
 
   realtime-service:
     build: { context: ., dockerfile: src/services/RealtimeService/Dockerfile }
@@ -138,3 +219,4 @@ volumes:
   postgres-data:
   rabbitmq-data:
   kafka-data:
+  dynamodb-data:

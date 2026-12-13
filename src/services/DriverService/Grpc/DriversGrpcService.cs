@@ -16,7 +16,9 @@ public class DriversGrpcService(DriverAvailabilityQuery availability, OfferServi
     public override async Task<GetAvailableDriversReply> GetAvailableDrivers(GetAvailableDriversRequest request, ServerCallContext context)
     {
         var exclude = request.ExcludeDriverIds.Select(id => Guid.TryParse(id, out var g) ? g : Guid.Empty).ToList();
-        var drivers = await availability.GetAvailableAsync(exclude, request.MaxResults > 0 ? request.MaxResults : 5, context.CancellationToken);
+        // An unparsable candidate id becomes Guid.Empty: it matches no driver, but the list stays non-empty (= filter on).
+        var candidates = request.CandidateDriverIds.Select(id => Guid.TryParse(id, out var g) ? g : Guid.Empty).ToList();
+        var drivers = await availability.GetAvailableAsync(exclude, candidates, request.MaxResults > 0 ? request.MaxResults : 5, context.CancellationToken);
 
         var reply = new GetAvailableDriversReply();
         reply.Drivers.AddRange(drivers.Select(d => new AvailableDriver
@@ -39,7 +41,8 @@ public class DriversGrpcService(DriverAvailabilityQuery availability, OfferServi
                 ParseGuid(request.PassengerId), request.PassengerName, request.Pickup, request.Destination, request.Attempt,
                 // proto3 "optional": Has… tells whether the field was sent (0.0 is a valid coordinate).
                 request.HasPickupLat ? request.PickupLat : null, request.HasPickupLng ? request.PickupLng : null,
-                request.HasDestinationLat ? request.DestinationLat : null, request.HasDestinationLng ? request.DestinationLng : null),
+                request.HasDestinationLat ? request.DestinationLat : null, request.HasDestinationLng ? request.DestinationLng : null,
+                request.HasPickupDistanceMeters ? request.PickupDistanceMeters : null),
                 context.CancellationToken);
             return new CreateOfferReply { OfferId = offer.Id.ToString(), ExpiresAtUnixMs = offer.ExpiresAt.ToUnixTimeMilliseconds() };
         }
@@ -47,6 +50,14 @@ public class DriversGrpcService(DriverAvailabilityQuery availability, OfferServi
         catch (NotFoundException ex) { throw new RpcException(new Status(StatusCode.NotFound, ex.Message)); }
         catch (ConflictException ex) { throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message)); }
         catch (DbUpdateException) { throw new RpcException(new Status(StatusCode.FailedPrecondition, "Driver was reserved concurrently.")); }
+    }
+
+    public override async Task<FindOfferReply> FindOffer(FindOfferRequest request, ServerCallContext context)
+    {
+        var offer = await offers.FindByRequestKeyAsync(request.RequestKey, context.CancellationToken);
+        return offer is null
+            ? new FindOfferReply { Found = false }
+            : new FindOfferReply { Found = true, OfferId = offer.Id.ToString(), DriverId = offer.DriverId.ToString(), Status = offer.Status.ToString() };
     }
 
     private static Guid ParseGuid(string value) =>

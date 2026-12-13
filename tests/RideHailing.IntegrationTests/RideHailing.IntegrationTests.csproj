@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Integration tests against a real PostgreSQL and Redis (Testcontainers starts throw-away containers).
+    Needs Docker. Kept apart from RideHailing.Tests so the unit tests still run without Docker.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="Testcontainers.PostgreSql" Version="4.17.0" />
+    <PackageReference Include="Testcontainers.Redis" Version="4.17.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\services\DriverService\DriverService.csproj" />
+    <!-- Alias: Matching and DriverService both contain the generated drivers.proto types. -->
+    <ProjectReference Include="..\..\src\services\MatchingService\MatchingService.csproj" Aliases="matching" />
+    <ProjectReference Include="..\..\src\workers\LocationWorker\LocationWorker.csproj" />
+  </ItemGroup>
+
+</Project>

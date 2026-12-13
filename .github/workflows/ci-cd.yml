@@ -87,10 +87,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { service: RideService,     image: ride-service }
-          - { service: DriverService,   image: driver-service }
-          - { service: MatchingService, image: matching-service }
-          - { service: RealtimeService, image: realtime-service }
+          - { image: ride-service,     dockerfile: src/services/RideService/Dockerfile }
+          - { image: driver-service,   dockerfile: src/services/DriverService/Dockerfile }
+          - { image: matching-service, dockerfile: src/services/MatchingService/Dockerfile }
+          - { image: realtime-service, dockerfile: src/services/RealtimeService/Dockerfile }
+          - { image: location-worker,  dockerfile: src/workers/LocationWorker/Dockerfile }
+          - { image: behavior-worker,  dockerfile: src/workers/BehaviorWorker/Dockerfile }
     env:
       # Publish only for a real push to master (not for pull requests).
       PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/master' }}
@@ -115,7 +117,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .                                      # repo root: services need src/shared
-          file: src/services/${{ matrix.service }}/Dockerfile
+          file: ${{ matrix.dockerfile }}
           push: ${{ env.PUBLISH == 'true' }}
           tags: |
             ${{ env.IMAGE }}:latest

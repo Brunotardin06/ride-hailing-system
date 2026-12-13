@@ -12,17 +12,25 @@ package drivers;
 
 service Drivers {
   // Available drivers, longest-waiting first, excluding drivers already tried for this ride.
+  // With candidate_driver_ids: only those drivers are considered (Matching sends the nearest ones from Redis).
   rpc GetAvailableDrivers (GetAvailableDriversRequest) returns (GetAvailableDriversReply);
 
   // Reserve the driver (Available → Offered) and create a Pending offer.
   // Errors: FAILED_PRECONDITION = driver no longer available (try the next one), NOT_FOUND = unknown driver.
   // Idempotent: the same request_key returns the existing offer instead of creating a second one.
   rpc CreateOffer (CreateOfferRequest) returns (CreateOfferReply);
+
+  // Was an offer already created for this request_key? Used by Matching before it gives up on a ride:
+  // a redelivered message (possibly on another Matching replica) must not fail a ride that already has an offer.
+  rpc FindOffer (FindOfferRequest) returns (FindOfferReply);
 }
 
 message GetAvailableDriversRequest {
   repeated string exclude_driver_ids = 1;
   int32 max_results = 2;
+  // Optional filter. Empty (or not sent, e.g. by an older client) = all available drivers, as before.
+  // Not empty = only these ids. The exclude list still applies on top.
+  repeated string candidate_driver_ids = 3;
 }
 
 message AvailableDriver {
@@ -52,9 +60,23 @@ message CreateOfferRequest {
   optional double pickup_lng = 11;
   optional double destination_lat = 12;
   optional double destination_lng = 13;
+  // Driver → pickup in metres, when Matching knew the driver's position (Redis). Used for driver behaviour
+  // profiles (offer-outcomes). Not sent = unknown.
+  optional double pickup_distance_meters = 14;
 }
 
 message CreateOfferReply {
   string offer_id = 1;
   int64 expires_at_unix_ms = 2;
+}
+
+message FindOfferRequest {
+  string request_key = 1;     // "<rideId>:<attempt>"
+}
+
+message FindOfferReply {
+  bool found = 1;
+  string offer_id = 2;
+  string driver_id = 3;
+  string status = 4;          // Pending, Accepted, Rejected, Expired, Cancelled
 }

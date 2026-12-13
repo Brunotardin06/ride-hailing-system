@@ -21,3 +21,9 @@ services:
   realtime-service:
     image: ghcr.io/brunotardin06/realtime-service:latest
     <<: *pull
+  location-worker:
+    image: ghcr.io/brunotardin06/location-worker:latest
+    <<: *pull
+  behavior-worker:
+    image: ghcr.io/brunotardin06/behavior-worker:latest
+    <<: *pull

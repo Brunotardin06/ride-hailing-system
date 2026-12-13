@@ -15,12 +15,15 @@ REST, gRPC, RabbitMQ, Kafka and SignalR; each one is used where it fits the inte
 
 ```
 frontend/                      React + TypeScript + Vite (passenger + driver screens)
-src/shared/RideHailing.Shared  contracts, RabbitMQ plumbing, outbox/inbox, Kafka driver-location stream, places
+src/shared/RideHailing.Shared  contracts, RabbitMQ plumbing, outbox (RabbitMQ + Kafka)/inbox, Kafka driver-location stream, places
 src/services/RideService       :5001 REST · :5011 gRPC   rides + lifecycle          (db: rides)
 src/services/DriverService     :5002 REST · :5012 gRPC   drivers + offers           (db: drivers)
-src/services/MatchingService   :5003                     picks the nearest driver   (stateless)
+src/services/MatchingService   (no host port, scalable)  ranks drivers: Nearest | Weighted (stateless)
 src/services/RealtimeService   :5004 SignalR /hubs/rides  notifications, chat, live location
-tests/RideHailing.Tests        xUnit unit tests (ride/driver state machines, duplicate detection, locations)
+src/workers/LocationWorker     (no port)                 Kafka driver-locations → Redis GEO index (redis-geo)
+src/workers/BehaviorWorker     (no port)                 Kafka offer-outcomes → DynamoDB driver profiles
+src/shared/RideHailing.Shared.Aws  AWS SDK setup (DynamoDB client; local endpoint or real AWS)
+tests/RideHailing.Tests        xUnit unit tests (ride/driver state machines, duplicate detection, locations, behaviour bands)
 .github/workflows/ci-cd.yml    CI/CD pipeline (build, test, lint, publish Docker images)
 docs/                          project overview, architecture diagram, guides
 ```
@@ -41,14 +44,18 @@ Inside each service: `Controllers/` (REST in), `Grpc/` (gRPC in), `Messaging/` (
 | Matching → Ride | RabbitMQ | `ride.matching-failed` |
 | Ride → Driver | RabbitMQ | `ride.completed`, `ride.cancelled` |
 | Ride + Driver → Realtime | RabbitMQ | status and offer events |
-| Realtime → Realtime + Matching | Kafka | `driver-locations` (key = driverId) |
+| Realtime → Realtime + LocationWorker | Kafka | `driver-locations` (key = driverId) |
+| LocationWorker → Matching | Redis GEO | `drivers:geo`: nearest drivers, shared by all Matching replicas |
+| DynamoDB → Matching | AWS SDK | `DriverBehavior` profiles of the candidates (one BatchGetItem per ride, Weighted strategy) |
+| Driver → BehaviorWorker | Kafka (via outbox) | `offer-outcomes` (key = driverId): accepted / rejected / expired |
+| BehaviorWorker → DynamoDB | AWS SDK | `DriverBehavior`: one counter profile per driver |
 
 ## Run
 
 Requires Docker Desktop and Node.js.
 
 ```powershell
-docker compose up -d --build        # PostgreSQL, RabbitMQ, Kafka + the 4 services (first build ~3 min)
+docker compose up -d --build        # PostgreSQL, RabbitMQ, Kafka, Redis, DynamoDB Local + the 4 services and 2 workers
 
 cd frontend
 npm.cmd install
@@ -62,8 +69,10 @@ Open a **Driver** tab (go online) and a **Passenger** tab, request a ride, and a
 | Run the unit tests | `dotnet test RideHailing.slnx` |
 | Run from the published images (no build) | `docker compose -f docker-compose.yml -f docker-compose.images.yml up -d` |
 | Rebuild one service after a code change | `docker compose up -d --build ride-service` |
+| Matching strategy | `MATCHING_STRATEGY=Weighted docker compose up -d matching-service` (default `Nearest`; weights: `MATCHING_W_DISTANCE`, `MATCHING_W_ACCEPTANCE`, `MATCHING_W_BAND`) |
 | Logs of one service | `docker compose logs -f matching-service` |
 | RabbitMQ UI (queues, bindings) | http://localhost:15672 · `ridehailing` / `ridehailing` |
+| Driver behaviour profile (DynamoDB Local, port 8000) | `aws dynamodb get-item --endpoint-url http://localhost:8000 --table-name DriverBehavior --key '{"driverId":{"S":"<id>"},"sk":{"S":"PROFILE"}}'` (any dummy keys) |
 | Reset demo drivers | "Reset demo" in the UI, or `POST http://localhost:5002/api/dev/reset` |
 | Stop / wipe all data | `docker compose down` / `docker compose down -v` |
 | Test requests | `src/services/*/*.http` (VS Code REST Client / Rider / Visual Studio) |

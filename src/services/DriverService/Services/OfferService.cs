@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using RideHailing.Grpc.Rides;
 using RideHailing.Shared.Contracts;
 using RideHailing.Shared.Hosting;
+using RideHailing.Shared.Kafka;
 using RideHailing.Shared.Messaging;
 using RideHailing.Shared.Outbox;
 
@@ -19,6 +20,8 @@ namespace DriverService.Services;
 ///   - Timer    (OfferExpiryService)                     → expire
 ///
 /// Every change writes its event to the OUTBOX in the same SaveChanges (no "saved but not published").
+/// Accepted / rejected / expired offers also write a "driver.offer-outcome" to the Kafka destination of the same
+/// outbox (topic "offer-outcomes", key = driverId) for the driver behaviour profiles (BehaviorWorker).
 /// </summary>
 public class OfferService(DriverDbContext db, Rides.RidesClient rides, IConfiguration configuration, ILogger<OfferService> logger)
 {
@@ -32,6 +35,10 @@ public class OfferService(DriverDbContext db, Rides.RidesClient rides, IConfigur
         if (status is not null) query = query.Where(o => o.Status == status);
         return await query.OrderByDescending(o => o.CreatedAt).Take(50).ToListAsync(ct);
     }
+
+    /// <summary>The offer created for this idempotency key, if any (see FindOffer in drivers.proto).</summary>
+    public Task<RideOffer?> FindByRequestKeyAsync(string requestKey, CancellationToken ct) =>
+        db.Offers.AsNoTracking().FirstOrDefaultAsync(o => o.RequestKey == requestKey, ct);
 
     /// <summary>Reserves the driver (Available → Offered) and stores a Pending offer + ride.offer-created, in one transaction.</summary>
     public async Task<RideOffer> CreateOfferAsync(CreateOfferCommand command, CancellationToken ct)
@@ -59,6 +66,7 @@ public class OfferService(DriverDbContext db, Rides.RidesClient rides, IConfigur
             PickupLng = command.PickupLng,
             DestinationLat = command.DestinationLat,
             DestinationLng = command.DestinationLng,
+            PickupDistanceMeters = command.PickupDistanceMeters,
             Attempt = command.Attempt,
             CreatedAt = now,
             ExpiresAt = now + OfferTimeout,
@@ -111,6 +119,7 @@ public class OfferService(DriverDbContext db, Rides.RidesClient rides, IConfigur
 
         offer.Respond(OfferStatus.Accepted);
         driver.ConfirmRide(offer.RideId); // Offered → Busy
+        AddOutcomeEvent(offer, OfferOutcome.Accepted);
         await db.SaveChangesAsync(ct);
         return offer;
     }
@@ -189,6 +198,7 @@ public class OfferService(DriverDbContext db, Rides.RidesClient rides, IConfigur
     {
         offer.Respond(outcome);
         driver.Release(offer.RideId); // Offered → Available
+        AddOutcomeEvent(offer, outcome == OfferStatus.Expired ? OfferOutcome.Expired : OfferOutcome.Rejected);
 
         // Drivers already tried for this ride (incl. this one), so MatchingService never offers it to them again.
         var excluded = await db.Offers.Where(o => o.RideId == offer.RideId).Select(o => o.DriverId).Distinct().ToListAsync(ct);
@@ -198,6 +208,23 @@ public class OfferService(DriverDbContext db, Rides.RidesClient rides, IConfigur
             new DriverRejectedRidePayload(offer.Id, offer.RideId, driver.Id, driver.Name, offer.PassengerId, offer.PassengerName,
                 offer.Pickup, offer.Destination, offer.Attempt, reason, excluded,
                 offer.PickupLat, offer.PickupLng, offer.DestinationLat, offer.DestinationLng)));
+    }
+
+    /// <summary>
+    /// Kafka "offer-outcomes" via the outbox: saved in the SAME transaction as the offer's new status, so an outcome
+    /// can never be lost or published for a change that was rolled back.
+    /// </summary>
+    private void AddOutcomeEvent(RideOffer offer, OfferOutcome outcome)
+    {
+        double? rideMeters = offer is { PickupLat: { } pLat, PickupLng: { } pLng, DestinationLat: { } dLat, DestinationLng: { } dLng }
+            ? Geo.DistanceMeters(new GeoPoint(pLat, pLng), new GeoPoint(dLat, dLng))
+            : null;
+
+        db.AddToKafkaOutbox(
+            MessageEnvelope.Create(EventTypes.DriverOfferOutcome, offer.CorrelationId, Source,
+                new OfferOutcomePayload(offer.Id, offer.DriverId, offer.RideId, outcome, offer.PickupDistanceMeters, rideMeters,
+                    OfferedAt: offer.CreatedAt, AnsweredAt: offer.RespondedAt ?? DateTimeOffset.UtcNow)),
+            KafkaTopics.OfferOutcomes, key: offer.DriverId.ToString());
     }
 
     private async Task<(RideOffer Offer, Driver Driver)> LoadPendingAsync(Guid offerId, Guid driverId, CancellationToken ct)

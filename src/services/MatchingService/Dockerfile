@@ -6,6 +6,7 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 # Restore first (cached as long as the project files do not change).
 COPY src/shared/RideHailing.Shared/RideHailing.Shared.csproj src/shared/RideHailing.Shared/
+COPY src/shared/RideHailing.Shared.Aws/RideHailing.Shared.Aws.csproj src/shared/RideHailing.Shared.Aws/
 COPY src/services/MatchingService/MatchingService.csproj src/services/MatchingService/
 RUN dotnet restore src/services/MatchingService/MatchingService.csproj
 COPY src/shared/ src/shared/

@@ -1,11 +1,9 @@
-using MatchingService.Services;
 using RideHailing.Shared.Contracts;
-using RideHailing.Shared.Kafka;
 using RideHailing.Shared.Messaging;
 
 namespace RideHailing.Tests;
 
-/// <summary>Helpers behind RabbitMQ (duplicate detection) and Kafka (driver positions, distance).</summary>
+/// <summary>Helpers behind RabbitMQ (duplicate detection) and the distance calculation.</summary>
 public class MessagingTests
 {
     [Fact]
@@ -28,31 +26,6 @@ public class MessagingTests
         cache.TryMarkProcessed(Guid.NewGuid());
 
         Assert.True(cache.TryMarkProcessed(first));
-    }
-
-    [Fact]
-    public void Location_cache_keeps_the_newest_position()
-    {
-        var cache = new DriverLocationCache();
-        var driverId = Guid.NewGuid();
-        var now = DateTimeOffset.UtcNow;
-
-        cache.Update(new DriverLocation(driverId, 51.44, 5.47, now));
-        cache.Update(new DriverLocation(driverId, 51.00, 5.00, now.AddSeconds(-10))); // late, older message
-
-        Assert.True(cache.TryGet(driverId, out var point));
-        Assert.Equal(51.44, point.Lat);
-    }
-
-    [Fact]
-    public void Location_cache_ignores_old_positions()
-    {
-        var cache = new DriverLocationCache();
-        var driverId = Guid.NewGuid();
-
-        cache.Update(new DriverLocation(driverId, 51.44, 5.47, DateTimeOffset.UtcNow.AddMinutes(-5)));
-
-        Assert.False(cache.TryGet(driverId, out _));
     }
 
     [Fact]

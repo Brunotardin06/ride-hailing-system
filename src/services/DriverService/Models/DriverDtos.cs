@@ -33,7 +33,8 @@ public sealed record OfferResponseRequest(Guid DriverId);
 public sealed record CreateOfferCommand(
     string RequestKey, Guid RideId, Guid CorrelationId, Guid DriverId, Guid PassengerId, string PassengerName,
     string Pickup, string Destination, int Attempt,
-    double? PickupLat = null, double? PickupLng = null, double? DestinationLat = null, double? DestinationLng = null);
+    double? PickupLat = null, double? PickupLng = null, double? DestinationLat = null, double? DestinationLng = null,
+    double? PickupDistanceMeters = null);
 
 /// <summary>An available driver, as returned to MatchingService.</summary>
 public sealed record AvailableDriverDto(Guid Id, string Name, string Vehicle, string LicensePlate, double Rating);

@@ -2,7 +2,10 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using RideHailing.Shared.Kafka;
 using RideHailing.Shared.Messaging;
 
 namespace RideHailing.Shared.Outbox;
@@ -15,6 +18,17 @@ namespace RideHailing.Shared.Outbox;
 //   A background dispatcher then publishes pending rows and marks them dispatched (at-least-once).
 // Inbox: ids of handled incoming messages are stored in the same transaction as their effect,
 //   so a redelivered message is recognised and skipped (idempotent consumer).
+//
+// Destinations: one outbox table for RabbitMQ AND Kafka (column Destination). The dispatcher handles each
+//   destination separately: its own order, its own retries. So Kafka being down never blocks RabbitMQ events
+//   (and the other way round), while events to the same destination still go out in the order they were saved.
+
+/// <summary>Where an outbox row is published.</summary>
+public static class OutboxDestinations
+{
+    public const string RabbitMq = "RabbitMQ";
+    public const string Kafka = "Kafka";
+}
 
 /// <summary>An event waiting to be (or already) published.</summary>
 public sealed class OutboxMessage
@@ -23,6 +37,14 @@ public sealed class OutboxMessage
     public Guid EventId { get; set; }
     public string EventType { get; set; } = "";
     public string Envelope { get; set; } = "";
+
+    /// <summary>RabbitMQ (default) or Kafka, see <see cref="OutboxDestinations"/>.</summary>
+    public string Destination { get; set; } = OutboxDestinations.RabbitMq;
+
+    /// <summary>Kafka only: topic and message key (the key decides the partition, so the order per key is kept).</summary>
+    public string? Topic { get; set; }
+    public string? MessageKey { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? DispatchedAt { get; set; }
     public int Attempts { get; set; }
@@ -67,8 +89,11 @@ public static class OutboxExtensions
         modelBuilder.Entity<OutboxMessage>(e =>
         {
             e.HasKey(x => x.Id);
-            e.HasIndex(x => x.DispatchedAt);
+            e.HasIndex(x => new { x.Destination, x.DispatchedAt });
             e.Property(x => x.EventType).HasMaxLength(100);
+            e.Property(x => x.Destination).HasMaxLength(20).HasDefaultValue(OutboxDestinations.RabbitMq);
+            e.Property(x => x.Topic).HasMaxLength(100);
+            e.Property(x => x.MessageKey).HasMaxLength(100);
         });
         modelBuilder.Entity<ProcessedMessage>(e =>
         {
@@ -78,13 +103,29 @@ public static class OutboxExtensions
         return modelBuilder;
     }
 
-    /// <summary>Queue an event for publishing. Nothing is sent yet: it is stored when SaveChanges is called.</summary>
+    /// <summary>Queue an event for RabbitMQ. Nothing is sent yet: it is stored when SaveChanges is called.</summary>
     public static void AddToOutbox(this DbContext db, MessageEnvelope message) =>
         db.Set<OutboxMessage>().Add(new OutboxMessage
         {
             EventId = message.EventId,
             EventType = message.EventType,
             Envelope = JsonSerializer.Serialize(message, Json.Options),
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+    /// <summary>
+    /// Queue an event for a Kafka topic (value = the envelope as JSON, key = <paramref name="key"/>). Same rule as
+    /// RabbitMQ: stored in the same SaveChanges as the business change, published afterwards by the dispatcher.
+    /// </summary>
+    public static void AddToKafkaOutbox(this DbContext db, MessageEnvelope message, string topic, string key) =>
+        db.Set<OutboxMessage>().Add(new OutboxMessage
+        {
+            EventId = message.EventId,
+            EventType = message.EventType,
+            Envelope = JsonSerializer.Serialize(message, Json.Options),
+            Destination = OutboxDestinations.Kafka,
+            Topic = topic,
+            MessageKey = key,
             CreatedAt = DateTimeOffset.UtcNow,
         });
 
@@ -101,20 +142,74 @@ public static class OutboxExtensions
             ProcessedAt = DateTimeOffset.UtcNow,
         });
 
-    /// <summary>Registers the dispatcher that publishes the outbox of <typeparamref name="TContext"/> to RabbitMQ.</summary>
+    /// <summary>Registers the dispatcher that publishes the outbox of <typeparamref name="TContext"/> (RabbitMQ destination).</summary>
     public static IServiceCollection AddOutbox<TContext>(this IServiceCollection services) where TContext : DbContext
     {
         services.AddSingleton<OutboxSignal>();
         services.AddSingleton<OutboxNotifyInterceptor>();
+        services.AddSingleton<IOutboxTransport, RabbitMqOutboxTransport>();
         services.AddHostedService<OutboxDispatcher<TContext>>();
+        return services;
+    }
+
+    /// <summary>Adds the Kafka destination to the outbox (call after AddOutbox). <paramref name="topics"/>: created at startup if missing.</summary>
+    public static IServiceCollection AddKafkaOutbox(this IServiceCollection services, IConfiguration configuration, params (string Name, int Partitions)[] topics)
+    {
+        services.Configure<KafkaOptions>(configuration.GetSection("Kafka"));
+        services.AddSingleton<KafkaEventProducer>();
+        services.AddSingleton<IOutboxTransport>(sp => ActivatorUtilities.CreateInstance<KafkaOutboxTransport>(sp, topics));
         return services;
     }
 }
 
-/// <summary>Background service: publishes pending outbox rows in insertion order.</summary>
+/// <summary>Sends outbox rows of one destination.</summary>
+public interface IOutboxTransport
+{
+    string Destination { get; }
+    Task SendAsync(OutboxMessage row, CancellationToken ct);
+}
+
+public sealed class RabbitMqOutboxTransport(IMessagePublisher publisher) : IOutboxTransport
+{
+    public string Destination => OutboxDestinations.RabbitMq;
+
+    public Task SendAsync(OutboxMessage row, CancellationToken ct) =>
+        publisher.PublishAsync(JsonSerializer.Deserialize<MessageEnvelope>(row.Envelope, Json.Options)!, ct);
+}
+
+public sealed class KafkaOutboxTransport(
+    KafkaEventProducer producer, IOptions<KafkaOptions> options, ILogger<KafkaOutboxTransport> logger, (string Name, int Partitions)[] topics)
+    : IOutboxTransport
+{
+    private readonly SemaphoreSlim _setup = new(1, 1);
+    private bool _topicsReady;
+
+    public string Destination => OutboxDestinations.Kafka;
+
+    public async Task SendAsync(OutboxMessage row, CancellationToken ct)
+    {
+        await EnsureTopicsAsync(ct);
+        await producer.ProduceAsync(row.Topic!, row.MessageKey ?? row.EventId.ToString(), row.Envelope, ct);
+    }
+
+    private async Task EnsureTopicsAsync(CancellationToken ct)
+    {
+        if (_topicsReady) return;
+        await _setup.WaitAsync(ct);
+        try
+        {
+            foreach (var (name, partitions) in topics)
+                await KafkaTopicSetup.EnsureTopicAsync(options.Value.BootstrapServers, name, partitions, logger, ct);
+            _topicsReady = true;
+        }
+        finally { _setup.Release(); }
+    }
+}
+
+/// <summary>Background service: publishes pending outbox rows, per destination in insertion order.</summary>
 public sealed class OutboxDispatcher<TContext>(
     IServiceScopeFactory scopeFactory,
-    IMessagePublisher publisher,
+    IEnumerable<IOutboxTransport> transports,
     OutboxSignal signal,
     ILogger<OutboxDispatcher<TContext>> logger) : BackgroundService
     where TContext : DbContext
@@ -146,11 +241,26 @@ public sealed class OutboxDispatcher<TContext>(
     /// <returns>true if rows were dispatched (there may be more).</returns>
     private async Task<bool> DispatchBatchAsync(CancellationToken ct)
     {
+        var hadWork = false;
+        // Each destination on its own: a failing one stops only its own rows.
+        foreach (var transport in transports)
+        {
+            try { hadWork |= await DispatchBatchAsync(transport, ct); }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                logger.LogWarning("Outbox dispatch to {Destination} failed: {Message}", transport.Destination, ex.Message);
+            }
+        }
+        return hadWork;
+    }
+
+    private async Task<bool> DispatchBatchAsync(IOutboxTransport transport, CancellationToken ct)
+    {
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<TContext>();
 
         var pending = await db.Set<OutboxMessage>()
-            .Where(m => m.DispatchedAt == null)
+            .Where(m => m.DispatchedAt == null && m.Destination == transport.Destination)
             .OrderBy(m => m.Id)
             .Take(50)
             .ToListAsync(ct);
@@ -160,15 +270,14 @@ public sealed class OutboxDispatcher<TContext>(
         {
             try
             {
-                var message = JsonSerializer.Deserialize<MessageEnvelope>(row.Envelope, Json.Options)!;
-                await publisher.PublishAsync(message, ct);
+                await transport.SendAsync(row, ct);
                 row.DispatchedAt = DateTimeOffset.UtcNow;
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 row.Attempts++;
                 row.LastError = ex.Message.Length > 500 ? ex.Message[..500] : ex.Message;
-                logger.LogWarning("Could not publish {EventType} {EventId}: {Message}", row.EventType, row.EventId, ex.Message);
+                logger.LogWarning("Could not publish {EventType} {EventId} to {Destination}: {Message}", row.EventType, row.EventId, transport.Destination, ex.Message);
                 break; // keep the order: retry this row first on the next round
             }
             finally

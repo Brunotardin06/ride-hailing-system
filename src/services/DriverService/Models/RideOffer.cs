@@ -35,6 +35,9 @@ public class RideOffer
     public double? DestinationLat { get; set; }
     public double? DestinationLng { get; set; }
 
+    /// <summary>Driver → pickup when the offer was made (from Matching); null = driver position unknown.</summary>
+    public double? PickupDistanceMeters { get; set; }
+
     /// <summary>1 = first driver tried, 2 = second driver after a rejection, …</summary>
     public int Attempt { get; set; }
 

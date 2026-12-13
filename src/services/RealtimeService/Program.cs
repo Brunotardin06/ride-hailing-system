@@ -29,7 +29,7 @@ builder.Services.AddRabbitMq(builder.Configuration, "realtime-service");
 builder.Services.AddRabbitMqConsumer<RealtimeMessageHandler>(RabbitMqTopology.Queues.RealtimeService);
 
 // Kafka: the hub PRODUCES the driver's GPS to "driver-locations"; this service also CONSUMES it (own group)
-// to push the position to the passenger. MatchingService reads the same topic with its own group.
+// to push the position to the passenger. LocationWorker reads the same topic with its own group (→ Redis for Matching).
 // (With several Realtime instances, each would need its own group id so every instance sees every position.)
 builder.Services.AddDriverLocationProducer(builder.Configuration);
 builder.Services.AddDriverLocationConsumer<RealtimeLocationHandler>(builder.Configuration, groupId: "realtime-service");
