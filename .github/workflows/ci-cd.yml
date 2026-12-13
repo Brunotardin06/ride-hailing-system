@@ -1,22 +1,16 @@
-# CI/CD pipeline for the ride-hailing system.
-#
-#   CI (every push and pull request):  backend build + tests  |  frontend lint + build
-#   CD (only on push to master):        build the 4 service images and publish them to GitHub Container Registry
-#
-# Pull requests also build the Docker images (to catch a broken Dockerfile) but never publish them.
 
 name: CI/CD
 
 on:
   push:
     branches: [master]
-    paths-ignore: ["docs/**", "**.md"]     # a docs-only change does not need a new build
+    paths-ignore: ["docs/**", "**.md"]     
   pull_request:
     branches: [master]
     paths-ignore: ["docs/**", "**.md"]
-  workflow_dispatch:          # "Run workflow" button in the Actions tab
+  workflow_dispatch:         
 
-# A newer push on the same branch cancels the older, still-running pipeline.
+
 concurrency:
   group: ci-cd-${{ github.ref }}
   cancel-in-progress: true
@@ -25,7 +19,6 @@ permissions:
   contents: read
 
 jobs:
-  # ── CI 1: .NET services ─────────────────────────────────────────────────────
   backend:
     name: Backend (build + test)
     runs-on: ubuntu-latest
@@ -52,7 +45,6 @@ jobs:
           name: test-results
           path: TestResults/*.trx
 
-  # ── CI 2: React frontend ────────────────────────────────────────────────────
   frontend:
     name: Frontend (lint + build)
     runs-on: ubuntu-latest
@@ -83,7 +75,7 @@ jobs:
           name: frontend-dist
           path: frontend/dist
 
-  # ── CD: Docker images → GitHub Container Registry ──────────────────────────
+
   docker:
     name: Image ${{ matrix.image }}
     needs: [backend, frontend]       # only runs when both CI jobs are green
